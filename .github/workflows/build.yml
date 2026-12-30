@@ -1,0 +1,142 @@
+name: Build GoogleYou app
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Create project
+        run: |
+          test -f app.html || { echo "Загрузи app.html в репозиторий"; exit 1; }
+          test -f avatar.png || { echo "Загрузи avatar.png в репозиторий"; exit 1; }
+          mkdir -p p/app/src/main/java/you/google p/app/src/main/assets p/app/src/main/res/drawable-nodpi
+          cp app.html p/app/src/main/assets/
+          cp avatar.png p/app/src/main/res/drawable-nodpi/icon.png
+          cat > p/settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          END
+          cat > p/app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'you.google'
+              compileSdk 34
+              defaultConfig { applicationId 'you.google'; minSdk 29; targetSdk 34; versionCode 1; versionName '0.2.0' }
+          }
+          END
+          cat > p/app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="GoogleYou" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
+                  android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+          cat > p/app/src/main/java/you/google/MainActivity.java <<'END'
+          package you.google;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              private static final String HOST = "appassets.androidplatform.net";
+              private WebView web;
+              private ValueCallback<Uri[]> files;
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  web = new WebView(this);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setDatabaseEnabled(true);
+                  s.setAllowFileAccess(false);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if (!HOST.equals(u.getHost())) return null;
+                          try {
+                              if ("/app.html".equals(u.getPath()))
+                                  return new WebResourceResponse("text/html", "utf-8", getAssets().open("app.html"));
+                          } catch (java.io.IOException ignored) { }
+                          return new WebResourceResponse("text/plain", "utf-8", new java.io.ByteArrayInputStream(new byte[0]));
+                      }
+
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          if (HOST.equals(r.getUrl().getHost())) return false;
+                          try {
+                              startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl()));
+                          } catch (Exception ignored) { }
+                          return true;
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                          if (files != null) files.onReceiveValue(null);
+                          files = callback;
+                          Intent i = params.createIntent();
+                          i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                          try {
+                              startActivityForResult(i, 1);
+                          } catch (Exception e) {
+                              files = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+                  web.setFitsSystemWindows(true);
+                  setContentView(web);
+                  web.loadUrl("https://" + HOST + "/app.html");
+              }
+
+              @Override protected void onActivityResult(int request, int result, Intent data) {
+                  super.onActivityResult(request, result, data);
+                  if (request != 1 || files == null) return;
+                  Uri[] picked = null;
+                  if (result == RESULT_OK && data != null) {
+                      if (data.getClipData() != null) {
+                          picked = new Uri[data.getClipData().getItemCount()];
+                          for (int i = 0; i < picked.length; i++) picked[i] = data.getClipData().getItemAt(i).getUri();
+                      } else if (data.getData() != null) {
+                          picked = new Uri[]{data.getData()};
+                      }
+                  }
+                  files.onReceiveValue(picked);
+                  files = null;
+              }
+
+              @Override public void onBackPressed() {
+                  web.evaluateJavascript("(function(){var v=document.getElementById('veil');if(v&&!v.hidden){v.click();return 1}return 0})()",
+                          r -> { if (!"1".equals(r)) finish(); });
+              }
+          }
+          END
+      - name: Build APK
+        run: cd p && gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GoogleYou-apk
+          path: p/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+# КОНЕЦ ФАЙЛА
